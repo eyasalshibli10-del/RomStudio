@@ -6,14 +6,21 @@ using System.Xml.Linq;
 namespace RomStudio.Core;
 
 public sealed record SdkPackage(string Path, string Url, long Size, string Sha1, string LicenseId, string LicenseText, string InstallDir);
-public sealed record ImageChoice(int Api, string Abi);
+/// <summary>A Google system image. Api is a string because newer releases have minor versions ("37.2").</summary>
+public sealed record ImageChoice(string Api, string Abi, string Tag = "google_apis")
+{
+    public bool HasPlayStore => Tag == "google_apis_playstore";
+    public string Folder => $"system-images/android-{Api}/{Tag}/{Abi}";
+    /// <summary>API 28 x86 and 30+ images can also run ARM apps.</summary>
+    public bool RunsArmApps => int.Parse(Api.Split('.')[0]) is 28 or >= 30;
+}
 public sealed record PhoneOptions(int RamMb, int Cores, int Width, int Height, int Density);
 
 /// <summary>Downloads Google's official emulator and runs a virtual phone with it.</summary>
 public sealed class Phone(string root, HttpClient? http = null)
 {
     const string Base = "https://dl.google.com/android/repository/";
-    const int Port = 5584;
+    const int Port = 5584, AdbPort = 5038; // own adb server, so other Android tools are left alone
     readonly HttpClient _http = http ?? new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
     Process? _emulator;
     static string Host => OperatingSystem.IsWindows() ? "windows" : "linux";
@@ -23,13 +30,16 @@ public sealed class Phone(string root, HttpClient? http = null)
     string AvdHome => Path.Combine(root, "avd");
     string EmulatorExe => Path.Combine(SdkDir, "emulator", Exe("emulator"));
     string AdbExe => Path.Combine(SdkDir, "platform-tools", Exe("adb"));
+    string AdbKey => Path.Combine(root, "home", "adbkey");
+    bool _adbStarted;
     public bool Running => _emulator is { HasExited: false };
 
-    /// <summary>Google image closest to the ROM. API 28 x86 and 30+ can also run ARM apps.</summary>
-    public static ImageChoice Choose(int sdk) => Math.Clamp(sdk == 0 ? 30 : sdk, 21, 34) switch
-    { 27 => new(27, "x86"), 28 => new(28, "x86"), var n => new(n, "x86_64") };
+    /// <summary>Android 17 with the Google Play Store.</summary>
+    public static readonly ImageChoice Android17Play = new("37.2", "x86_64", "google_apis_playstore");
 
-    public static bool RunsArmApps(int api) => api == 28 || api >= 30;
+    /// <summary>Google image closest to the ROM.</summary>
+    public static ImageChoice Choose(int sdk) => Math.Clamp(sdk == 0 ? 30 : sdk, 21, 34) switch
+    { 27 => new("27", "x86"), 28 => new("28", "x86"), var n => new($"{n}", "x86_64") };
 
     public static List<SdkPackage> Parse(string xml, string baseUrl, params string[] paths)
     {
@@ -55,12 +65,11 @@ public sealed class Phone(string root, HttpClient? http = null)
 
     public async Task<List<SdkPackage>> MissingAsync(ImageChoice c, CancellationToken ct)
     {
-        string image = $"system-images;android-{c.Api};google_apis;{c.Abi}";
         var result = new List<SdkPackage>();
         var tools = new[] { "emulator", "platform-tools" }.Where(p => !Installed(p)).ToArray();
         if (tools.Length > 0) result.AddRange(Parse(await _http.GetStringAsync(Base + "repository2-3.xml", ct), Base, tools));
-        if (!Installed(image.Replace(';', '/')))
-            result.AddRange(Parse(await _http.GetStringAsync(Base + "sys-img/google_apis/sys-img2-3.xml", ct), Base + "sys-img/google_apis/", image));
+        if (!Installed(c.Folder))
+            result.AddRange(Parse(await _http.GetStringAsync($"{Base}sys-img/{c.Tag}/sys-img2-3.xml", ct), $"{Base}sys-img/{c.Tag}/", c.Folder.Replace('/', ';')));
         return result;
     }
 
@@ -117,16 +126,16 @@ public sealed class Phone(string root, HttpClient? http = null)
 
     public string WriteAvd(ImageChoice c, PhoneOptions o)
     {
-        string name = $"RomStudio_{c.Api}", dir = Path.Combine(AvdHome, name + ".avd");
+        string name = $"RomStudio_{c.Api}" + (c.HasPlayStore ? "_play" : ""), dir = Path.Combine(AvdHome, name + ".avd");
         Directory.CreateDirectory(dir);
         File.WriteAllLines(Path.Combine(AvdHome, name + ".ini"), ["avd.ini.encoding=UTF-8", $"path={dir}", $"target=android-{c.Api}"]);
         File.WriteAllLines(Path.Combine(dir, "config.ini"),
         [
-            $"AvdId={name}", "avd.ini.encoding=UTF-8", $"avd.ini.displayname={name}", "PlayStore.enabled=no",
+            $"AvdId={name}", "avd.ini.encoding=UTF-8", $"avd.ini.displayname={name}", $"PlayStore.enabled={(c.HasPlayStore ? "yes" : "no")}",
             $"abi.type={c.Abi}", $"hw.cpu.arch={c.Abi}", $"hw.cpu.ncore={o.Cores}", $"hw.ramSize={o.RamMb}", "vm.heapSize=256",
             "disk.dataPartition.size=8G", "hw.gpu.enabled=yes", "hw.gpu.mode=auto", "hw.keyboard=yes", "hw.mainKeys=no",
             $"hw.lcd.width={o.Width}", $"hw.lcd.height={o.Height}", $"hw.lcd.density={o.Density}", "showDeviceFrame=no",
-            $"image.sysdir.1=system-images/android-{c.Api}/google_apis/{c.Abi}/", "tag.id=google_apis", "tag.display=Google APIs",
+            $"image.sysdir.1={c.Folder}/", $"tag.id={c.Tag}", $"tag.display={(c.HasPlayStore ? "Google Play" : "Google APIs")}",
         ]);
         return name;
     }
@@ -137,6 +146,9 @@ public sealed class Phone(string root, HttpClient? http = null)
         i.Environment["ANDROID_SDK_ROOT"] = i.Environment["ANDROID_HOME"] = SdkDir;
         i.Environment["ANDROID_AVD_HOME"] = AvdHome;
         i.Environment["ANDROID_USER_HOME"] = i.Environment["ANDROID_EMULATOR_HOME"] = Path.Combine(root, "home");
+        // Google Play images only accept the key the emulator was started with.
+        i.Environment["ADB_VENDOR_KEYS"] = AdbKey;
+        i.Environment["ANDROID_ADB_SERVER_PORT"] = $"{AdbPort}";
         return i;
     }
 
@@ -162,10 +174,11 @@ public sealed class Phone(string root, HttpClient? http = null)
     public async Task<(bool Ok, string Text)> AccelerationAsync(CancellationToken ct)
     { var r = await RunAsync(EmulatorExe, TimeSpan.FromSeconds(30), ct, "-accel-check"); return (r.Code == 0, r.Text); }
 
-    public void Start(string avd, Action<string> log, params string[] extra)
+    public async Task StartAsync(string avd, Action<string> log, CancellationToken ct, params string[] extra)
     {
         if (Running) return;
         Directory.CreateDirectory(Path.Combine(root, "home"));
+        if (!File.Exists(AdbKey) || !File.Exists(AdbKey + ".pub")) await RunAsync(AdbExe, TimeSpan.FromSeconds(30), ct, "keygen", AdbKey);
         var p = new Process { StartInfo = Info(EmulatorExe, ["-avd", avd, "-port", $"{Port}", "-no-snapshot", "-no-boot-anim", "-no-metrics", .. extra]) };
         p.OutputDataReceived += (_, e) => { if (e.Data != null) log(e.Data); };
         p.ErrorDataReceived += (_, e) => { if (e.Data != null) log(e.Data); };
@@ -180,6 +193,7 @@ public sealed class Phone(string root, HttpClient? http = null)
         // The adb server outlives its parent and would keep our redirected pipes open.
         var i = Info(AdbExe, "start-server"); i.RedirectStandardOutput = i.RedirectStandardError = false;
         using (var s = Process.Start(i)!) await s.WaitForExitAsync(ct);
+        _adbStarted = true;
         var clock = Stopwatch.StartNew();
         while (clock.Elapsed < limit)
         {
@@ -215,10 +229,13 @@ public sealed class Phone(string root, HttpClient? http = null)
 
     public async Task StopAsync()
     {
-        if (!Running) return;
-        await Adb(TimeSpan.FromSeconds(10), default, "emu", "kill");
-        using var t = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        try { await _emulator!.WaitForExitAsync(t.Token); } catch (OperationCanceledException) { _emulator!.Kill(true); }
+        if (Running)
+        {
+            await Adb(TimeSpan.FromSeconds(10), default, "emu", "kill");
+            using var t = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            try { await _emulator!.WaitForExitAsync(t.Token); } catch (OperationCanceledException) { _emulator!.Kill(true); }
+        }
+        if (_adbStarted) { await RunAsync(AdbExe, TimeSpan.FromSeconds(10), default, "kill-server"); _adbStarted = false; }
     }
 }
 

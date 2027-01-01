@@ -19,13 +19,14 @@ sealed class MainForm : Form
     readonly ListView _info = new() { View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.None, Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle, RightToLeftLayout = true };
     readonly TextBox _filter = new() { Dock = DockStyle.Fill, PlaceholderText = "ابحث عن تطبيق" };
     readonly CheckedListBox _apps = new() { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle };
+    readonly ComboBox _version = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 230 };
     readonly ComboBox _screen = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
     readonly NumericUpDown _ram = new() { Minimum = 2, Maximum = 16, Value = 4, Width = 60 }, _cores = new() { Minimum = 1, Maximum = 16, Width = 60 };
     readonly ProgressBar _bar = new() { Dock = DockStyle.Fill, Maximum = 1000, RightToLeftLayout = true };
     readonly Label _status = new() { AutoSize = true, Text = "جاهز", ForeColor = Ink };
     readonly TextBox _log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
     readonly HashSet<RomApp> _checked = [];
-    Rom? _rom; CancellationTokenSource? _job; bool _filling, _closing; string _what = "";
+    Rom? _rom; CancellationTokenSource? _job; ImageChoice? _running; bool _filling, _closing; string _what = "";
 
     public MainForm(string? file)
     {
@@ -34,6 +35,7 @@ sealed class MainForm : Form
         AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(980, 720); MinimumSize = new Size(860, 620); StartPosition = FormStartPosition.CenterScreen;
         _info.Columns.Add("", 150); _info.Columns.Add("", 230);
         _screen.Items.AddRange([.. Screens.Select(s => s.Name)]); _screen.SelectedIndex = 0;
+        _version.Items.AddRange(["أندرويد 17 مع Google Play", "نفس إصدار الروم"]); _version.SelectedIndex = 0;
         _cores.Value = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
 
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1 };
@@ -46,7 +48,7 @@ sealed class MainForm : Form
         mid.RowStyles.Add(new RowStyle()); mid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         mid.Controls.Add(Lbl("معلومات الروم"), 0, 0); mid.Controls.Add(_filter, 1, 0); mid.Controls.Add(_info, 0, 1); mid.Controls.Add(_apps, 1, 1);
         grid.Controls.Add(_title); grid.Controls.Add(_verdict); grid.Controls.Add(Row(_open, _extract, _saveApps)); grid.Controls.Add(mid);
-        grid.Controls.Add(Row(_run, _install)); grid.Controls.Add(Row(Lbl("الشاشة"), _screen, Lbl("الرام (جيجا)"), _ram, Lbl("الأنوية"), _cores));
+        grid.Controls.Add(Row(_run, _install, Lbl("الهاتف"), _version)); grid.Controls.Add(Row(Lbl("الشاشة"), _screen, Lbl("الرام (جيجا)"), _ram, Lbl("الأنوية"), _cores));
         grid.Controls.Add(Row(_cancel, _status)); grid.Controls.Add(_bar); grid.Controls.Add(_log);
         Controls.Add(grid);
         grid.SizeChanged += (_, _) => _verdict.MaximumSize = new Size(grid.ClientSize.Width - 40, 0);
@@ -61,6 +63,7 @@ sealed class MainForm : Form
         _extract.Click += (_, _) => ExtractAll(); _saveApps.Click += (_, _) => SaveApps();
         _run.Click += (_, _) => RunPhone(); _install.Click += (_, _) => InstallApps();
         _cancel.Click += (_, _) => _job?.Cancel();
+        _version.SelectedIndexChanged += (_, _) => Buttons();
         _filter.TextChanged += (_, _) => FillApps();
         _apps.ItemCheck += (_, e) =>
         {
@@ -72,7 +75,7 @@ sealed class MainForm : Form
         FormClosing += async (_, e) =>
         {
             if (_closing) return;
-            if (_job == null && !_phone.Running) { _rom?.Dispose(); return; }
+            if (_job == null && _running == null) { _rom?.Dispose(); return; }
             e.Cancel = true; _closing = true; _job?.Cancel(); Enabled = false; _status.Text = "جاري الإغلاق...";
             while (_job != null) await Task.Delay(50);
             try { await _phone.StopAsync(); } catch (Exception x) { Log(x.Message); }
@@ -105,13 +108,15 @@ sealed class MainForm : Form
         _log.AppendText(s + Environment.NewLine);
     }
 
+    bool Android17 => _version.SelectedIndex == 0;
+
     void Buttons()
     {
         bool idle = _job == null, android = _rom is { Kind: RomKind.Samsung or RomKind.OtherAndroid };
         _open.Enabled = idle; _cancel.Enabled = !idle;
         _extract.Enabled = idle && android;
         _saveApps.Enabled = _install.Enabled = idle && _checked.Count > 0;
-        _run.Enabled = idle && (android || _rom?.Kind == RomKind.X86Iso);
+        _run.Enabled = idle && (Android17 || android || _rom?.Kind == RomKind.X86Iso);
         _saveApps.Text = _checked.Count > 0 ? $"حفظ التطبيقات المحددة ({_checked.Count})" : "حفظ التطبيقات المحددة";
     }
 
@@ -149,6 +154,7 @@ sealed class MainForm : Form
         var r = _rom;
         if (r.Model != "") _title.Text = r.ModelName != "" ? $"{r.ModelName} ({r.Model})" : r.Model;
         _verdict.Text = r.Verdict;
+        if (r.Kind == RomKind.X86Iso) _version.SelectedIndex = 1; // run the ISO itself
         void Add(string k, string v) { if (v != "") _info.Items.Add(new ListViewItem([k, v])); }
         Add("الموديل", r.Model); Add("رقم البناء", r.Build);
         Add("إصدار أندرويد", r.AndroidVersion); Add("تحديث الأمان", r.SecurityPatch);
@@ -205,7 +211,8 @@ sealed class MainForm : Form
 
     async Task Boot(IProgress<double> p, CancellationToken ct)
     {
-        var c = Phone.Choose(_rom!.Sdk);
+        var c = Android17 ? Phone.Android17Play : Phone.Choose(_rom!.Sdk);
+        if (_phone.Running && _running != c) throw new RomException("فيه هاتف ثاني مفتوح. سكّر نافذته أول، وبعدها شغّل الهاتف الجديد.");
         if (!_phone.Running)
         {
             var need = await _phone.MissingAsync(c, ct);
@@ -218,17 +225,18 @@ sealed class MainForm : Form
             var (ok, text) = await _phone.AccelerationAsync(ct);
             Log(text);
             if (!ok) throw new RomException("تسريع المحاكاة مقفل، والهاتف الوهمي ما يشتغل بدونه.\n\nالحل:\n1. فعّل Virtualization من إعدادات BIOS.\n2. افتح \"تشغيل ميزات Windows أو إيقاف تشغيلها\" وفعّل Windows Hypervisor Platform.\n3. أعد تشغيل الجهاز.");
-            _phone.Start(_phone.WriteAvd(c, Options()), Log);
+            await _phone.StartAsync(_phone.WriteAvd(c, Options()), Log, ct); _running = c;
         }
         Step("الهاتف يقلع، انتظر شوي...");
         await _phone.WaitForBootAsync(TimeSpan.FromMinutes(10), ct);
         Log($"الهاتف جاهز (أندرويد API {c.Api}).");
-        if (!Phone.RunsArmApps(c.Api)) Log("تنبيه: هذا الإصدار ما يشغّل التطبيقات المبنية لمعالجات ARM فقط.");
+        if (c.HasPlayStore) Log("افتح Play Store داخل الهاتف وسجّل دخولك بحساب جوجل لتنزيل التطبيقات.");
+        if (!c.RunsArmApps) Log("تنبيه: هذا الإصدار ما يشغّل التطبيقات المبنية لمعالجات ARM فقط.");
     }
 
     async void RunPhone()
     {
-        if (_rom!.Kind == RomKind.X86Iso)
+        if (!Android17 && _rom!.Kind == RomKind.X86Iso)
         {
             if (Qemu.Find() is not { } q) { Ui.Say(this, "تشغيل ملفات ISO يحتاج برنامج QEMU. ثبته من qemu.org في مكانه الافتراضي ثم جرّب مرة ثانية."); return; }
             await Job("تشغيل QEMU...", (_, _) => { using var x = Process.Start(new ProcessStartInfo(q, Qemu.Args(_rom.SourcePath, Options())) { UseShellExecute = false }); return Task.CompletedTask; });

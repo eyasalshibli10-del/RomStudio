@@ -116,7 +116,21 @@ public sealed class RomTests : IDisposable
 
     [Theory]
     [InlineData(33, 33, "x86_64")] [InlineData(28, 28, "x86")] [InlineData(27, 27, "x86")] [InlineData(19, 21, "x86_64")] [InlineData(0, 30, "x86_64")] [InlineData(36, 34, "x86_64")]
-    public void Image_choice(int sdk, int api, string abi) => Assert.Equal(new ImageChoice(api, abi), Phone.Choose(sdk));
+    public void Image_choice(int sdk, int api, string abi) => Assert.Equal(new ImageChoice($"{api}", abi), Phone.Choose(sdk));
+
+    [Fact]
+    public void Android_17_phone_has_play_store()
+    {
+        var c = Phone.Android17Play;
+        Assert.Equal("system-images/android-37.2/google_apis_playstore/x86_64", c.Folder);
+        Assert.True(c.RunsArmApps);
+        var name = new Phone(_d).WriteAvd(c, new(4096, 4, 1080, 2400, 420));
+        var ini = File.ReadAllLines(P($"avd/{name}.avd/config.ini"));
+        Assert.Contains("PlayStore.enabled=yes", ini);
+        Assert.Contains("tag.id=google_apis_playstore", ini);
+        Assert.Contains($"image.sysdir.1={c.Folder}/", ini);
+        Assert.DoesNotContain(Phone.Choose(30).Folder, c.Folder);
+    }
 
     // Real Android 11 image from Google; contains a "super" partition written by Google's own lpmake.
     [Fact]
