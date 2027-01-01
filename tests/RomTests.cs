@@ -119,6 +119,17 @@ public sealed class RomTests : IDisposable
     public void Image_choice(int sdk, int api, string abi) => Assert.Equal(new ImageChoice($"{api}", abi), Phone.Choose(sdk));
 
     [Fact]
+    public void Phones_keep_separate_data()
+    {
+        var o = new PhoneOptions(4096, 4, 1080, 2400, 420); var ph = new Phone(_d);
+        var names = new[] { Phone.Android17Play, Phone.Android10Play, Phone.Choose(29) }.Select(c => ph.WriteAvd(c, o)).ToList();
+        Assert.Equal(3, names.Distinct().Count());
+        File.WriteAllText(P($"avd/{names[0]}.avd/userdata"), "mine");
+        ph.WriteAvd(Phone.Android10Play, o); ph.WriteAvd(Phone.Android17Play, o);
+        Assert.Equal("mine", File.ReadAllText(P($"avd/{names[0]}.avd/userdata")));
+    }
+
+    [Fact]
     public void Android_17_phone_has_play_store()
     {
         var c = Phone.Android17Play;

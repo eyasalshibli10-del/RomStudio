@@ -35,7 +35,7 @@ sealed class MainForm : Form
         AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(980, 720); MinimumSize = new Size(860, 620); StartPosition = FormStartPosition.CenterScreen;
         _info.Columns.Add("", 150); _info.Columns.Add("", 230);
         _screen.Items.AddRange([.. Screens.Select(s => s.Name)]); _screen.SelectedIndex = 0;
-        _version.Items.AddRange(["أندرويد 17 مع Google Play", "نفس إصدار الروم"]); _version.SelectedIndex = 0;
+        _version.Items.AddRange(["أندرويد 17 مع Google Play", "أندرويد 10 مع Google Play", "نفس إصدار الروم"]); _version.SelectedIndex = 0;
         _cores.Value = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
 
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1 };
@@ -108,7 +108,8 @@ sealed class MainForm : Form
         _log.AppendText(s + Environment.NewLine);
     }
 
-    bool Android17 => _version.SelectedIndex == 0;
+    /// <summary>The fixed phone chosen, or null to follow the ROM.</summary>
+    ImageChoice? PlayPhone => _version.SelectedIndex switch { 0 => Phone.Android17Play, 1 => Phone.Android10Play, _ => null };
 
     void Buttons()
     {
@@ -116,7 +117,7 @@ sealed class MainForm : Form
         _open.Enabled = idle; _cancel.Enabled = !idle;
         _extract.Enabled = idle && android;
         _saveApps.Enabled = _install.Enabled = idle && _checked.Count > 0;
-        _run.Enabled = idle && (Android17 || android || _rom?.Kind == RomKind.X86Iso);
+        _run.Enabled = idle && (PlayPhone != null || android || _rom?.Kind == RomKind.X86Iso);
         _saveApps.Text = _checked.Count > 0 ? $"حفظ التطبيقات المحددة ({_checked.Count})" : "حفظ التطبيقات المحددة";
     }
 
@@ -154,7 +155,7 @@ sealed class MainForm : Form
         var r = _rom;
         if (r.Model != "") _title.Text = r.ModelName != "" ? $"{r.ModelName} ({r.Model})" : r.Model;
         _verdict.Text = r.Verdict;
-        if (r.Kind == RomKind.X86Iso) _version.SelectedIndex = 1; // run the ISO itself
+        if (r.Kind == RomKind.X86Iso) _version.SelectedIndex = 2; // run the ISO itself
         void Add(string k, string v) { if (v != "") _info.Items.Add(new ListViewItem([k, v])); }
         Add("الموديل", r.Model); Add("رقم البناء", r.Build);
         Add("إصدار أندرويد", r.AndroidVersion); Add("تحديث الأمان", r.SecurityPatch);
@@ -211,7 +212,7 @@ sealed class MainForm : Form
 
     async Task Boot(IProgress<double> p, CancellationToken ct)
     {
-        var c = Android17 ? Phone.Android17Play : Phone.Choose(_rom!.Sdk);
+        var c = PlayPhone ?? Phone.Choose(_rom!.Sdk);
         if (_phone.Running && _running != c) throw new RomException("فيه هاتف ثاني مفتوح. سكّر نافذته أول، وبعدها شغّل الهاتف الجديد.");
         if (!_phone.Running)
         {
@@ -236,7 +237,7 @@ sealed class MainForm : Form
 
     async void RunPhone()
     {
-        if (!Android17 && _rom!.Kind == RomKind.X86Iso)
+        if (PlayPhone == null && _rom!.Kind == RomKind.X86Iso)
         {
             if (Qemu.Find() is not { } q) { Ui.Say(this, "تشغيل ملفات ISO يحتاج برنامج QEMU. ثبته من qemu.org في مكانه الافتراضي ثم جرّب مرة ثانية."); return; }
             await Job("تشغيل QEMU...", (_, _) => { using var x = Process.Start(new ProcessStartInfo(q, Qemu.Args(_rom.SourcePath, Options())) { UseShellExecute = false }); return Task.CompletedTask; });

@@ -37,6 +37,9 @@ public sealed class Phone(string root, HttpClient? http = null)
     /// <summary>Android 17 with the Google Play Store.</summary>
     public static readonly ImageChoice Android17Play = new("37.2", "x86_64", "google_apis_playstore");
 
+    /// <summary>Android 10 with the Google Play Store.</summary>
+    public static readonly ImageChoice Android10Play = new("29", "x86_64", "google_apis_playstore");
+
     /// <summary>Google image closest to the ROM.</summary>
     public static ImageChoice Choose(int sdk) => Math.Clamp(sdk == 0 ? 30 : sdk, 21, 34) switch
     { 27 => new("27", "x86"), 28 => new("28", "x86"), var n => new($"{n}", "x86_64") };
